@@ -1,0 +1,82 @@
+#!/bin/bash
+# 本番の、島のほかの入口のすべての呼び方（全部の引数）のひな形（版 0.6。決め 11、X34 の Z04・Z05・Z10・Z11・Z20、2-2・2-4）。
+# 〈…〉の所を、運転の役が埋める（埋めた後の台本は、2 段目で封じる）。使う段だけを、ジョブの台本に写して使う（1 NUMA。働き手 47）。
+# どの入口にも、同じ「共通」を渡す（罰・探索の決め・形の決め・時間帯が、島と同じでないと、最後の選びなどは、その島を外して数を出す）。
+# 決まった値は、字で書いた（Z10）: どれも 1% を超えたときは選ぶ（--koeta-toki saisho。問い H の (a)）／NUMA 4（問い F の中）／
+#   判定の時点 2 時間（8 ÷ 4）／時点 0.5,1,2,4。
+# 種: 最後の選び・数え直し・時間帯の確かめ・途中の作戦の評価・比べる相手の評価 ＝ 1000。見積もり ＝ 2000。出発点の確かめ ＝ 1。
+#   罰を決める種は、島に依らない決まった種（プログラムの中。tansaku.BATSU_TANE）。
+# 標準出力は 1 行（数・割合・判定だけ）。時間の値と表の中身は、結果のファイルだけ（不老の中に置き、人は開かない）。
+set -u
+P=〈tansaku フォルダの親〉
+export TANSAKU_YAKUSOKU=〈約束の置き場〉
+export PYTHONIOENCODING=utf-8
+PY="python3 -X utf8 -B"
+S="$P/tansaku/scripts"
+MODEL=〈<モジュール>:<クラス>〉
+M=〈固めたモデルの写し〉
+KYOTSU=〈共通の設定の JSON（時間帯・覚えの上限。kyotsu_settei.json.hinagata を埋めた物）〉
+JK=〈人の側の時間の値の JSON（0-1 で作る物）〉
+ST="$P/tansaku/an/settei_honban_an_2026-12-03.json"
+GYO="$P/tansaku/an/gyo_honban_an_2026-12-03.json"
+OUT=〈/data/a992211/hpat2/logs/search/honban（けいこの出力先と別）〉
+KYOTSU_HIKISU="--model $MODEL --model-root $M --kyotsu $KYOTSU --jk $JK --settei $ST --gyo $GYO --workers 47"
+
+# 0. 用意（探索の前。順は、値のファイル → 割り当て → 出発点の確かめ。2-2）
+#  0-1 値のファイル（決め 14。型の表の中身は出さない。足した型の数と、入れ先ごとの数を、本人に知らせる ＝ Z12）
+$PY "$S/jk_wo_tsukuru.py" --kata 〈型の入力.csv の写し〉 --miru
+$PY "$S/jk_wo_tsukuru.py" --kata 〈型の入力.csv の写し〉 --atai "$P/tansaku/an/atai_an_2026-12-03.json" --out "$JK"
+#  0-2 島の数の割り当て（決め 13。枠が足りなければ止まり、島が収まる NUMA の数を出す ＝ Z21）
+$PY "$S/wariate.py" --model "$MODEL" --model-root "$M" --kyotsu "$KYOTSU" --waku-shurui 最初のポケモン --numa 4
+#  0-3 出発点の確かめ（決め 7 の (3)。選択肢ごとに 8 本。エラーの種類と件数だけ。エラーの出た番号の島は回さない）
+$PY "$S/hajime.py" $KYOTSU_HIKISU --seed 1 --n 8 --waku-shurui 最初のポケモン --out "$OUT/hajime"
+#  0-4 本番の出力先に、前の途中の保存・時点の記録・結果が無いことを確かめる（2-4。あれば止まる。島の --shokai も止める）
+if ls "$OUT"/shima_*/tochu.json "$OUT"/shima_*/jiten.json "$OUT"/shima_*/kekka.json >/dev/null 2>&1; then
+  echo "本番の出力先に、前の保存がある。止める"; exit 1
+fi
+
+# 1. 島（shima_job.sh.hinagata。KAI=shokai → 必要なら mawashinaoshi → 延ばす判定 → 必要なら encho）
+
+# SHIMA ＝ 回した島の --out の全部（落ちた島・結果の無い島も入れる。出発点の確かめで外した選択肢の島は、入れない ＝ Z04）
+SHIMA=〈"$OUT/shima_<種>" を、空白で区切って全部〉
+
+# 2. 延ばすかの判定（決め 8。全部の島が止まった後。島の結果の 3 つの欄だけを読む）
+$PY "$S/nobasu.py" --shima $SHIMA --saigo-wariai 0.2 --out "$OUT/nobasu_1.json"
+#   「延ばす」なら、「延ばす島」だけを、shima_job.sh.hinagata の KAI=encho で、続きから回す（1 回だけ）。
+#   その後に、同じ判定を、もう 1 回（"$OUT/nobasu_2.json"）。延ばさない。「まだ良くなっていた」と書くかを決めるだけ。
+
+# 3. 最後の選び（決め 6・11。島 → T0 → B0。2000 本。1%。どれも超えたら、割合のいちばん小さい物 ＝ 問い H の (a)）
+$PY "$S/saigo.py" $KYOTSU_HIKISU --seed 1000 --n 2000 --mikan-max 0.01 --koeta-toki saisho \
+  --shima $SHIMA --out "$OUT/saigo"
+rc=$?
+echo "最後の選びの終わりの値: $rc"
+if [ "$rc" -ne 0 ]; then echo "最後の選びが成っていない。後ろの入口へ進まない（Z20）"; exit 1; fi
+
+# 4. 値を替えた数え直し（決め 1、軽 3、Z13。最後の選びと同じ候補・同じ本数・同じ扱い）
+$PY "$S/haba.py" $KYOTSU_HIKISU --seed 1000 --n 2000 --mikan-max 0.01 --koeta-toki saisho \
+  --shima $SHIMA --out "$OUT/haba"
+
+# 5. 見積もり（別の組。2000 本。T0 も同じ組で評価して、差を出す ＝ Z29。選びが成ったことと表の指紋を確かめて読む ＝ Z20）
+$PY "$S/mitsumori.py" $KYOTSU_HIKISU --seed 2000 --n 2000 --saigo "$OUT/saigo" --out "$OUT/mitsumori"
+
+# 6. 時間帯の確かめ（決め 4。すべての時間帯で 2000 本ずつ。評価できたか・途中で終えた割合・全滅のあった割合・エラーの件数）
+$PY "$S/jikantai.py" $KYOTSU_HIKISU --seed 1000 --n 2000 --saigo "$OUT/saigo" --out "$OUT/jikantai"
+
+# 7. 途中の作戦の評価（決め 12。1 ノード 1 時間分 ＝ 8 ÷ 4 ＝ 2 時間の時点で判定）
+$PY "$S/jiten.py" $KYOTSU_HIKISU --seed 1000 --n 2000 --mikan-max 0.01 --koeta-toki saisho \
+  --ichi-jikan 2 --shima $SHIMA --out "$OUT/jiten"
+
+# 8. 比べる相手（決め 5。最初の手順書を出した後。島 1 本ごとに 1 本。種 ＝ 100 ＋ 島の種。最初のポケモンの固定・設定・
+#    形の決めは、その島と同じ。目標の本数は、その島の結果の「全部の模擬の本数」〔延ばした分も〕を、プログラムが読む ＝ Z06。
+#    時間の上限 ＝ その島が回った時間の合計〔延ばした分も〕＝ nokori.py の「経った時間（時）」。walltime ＝ それ ＋ 30 分 ＝ Z05。
+#    働き手 11 で、島と同じに 1 NUMA に 4 本）
+#    島 s ごとに:
+AITE_HOURS=$($PY "$S/nokori.py" --shima "$OUT/shima_〈s〉" --shima-jikan 〈島の時間〉 --kazu-dake katta)
+$PY "$S/shima.py" $KYOTSU_HIKISU --workers 11 --hoshiki detarame_no_sairyo --aite "$OUT/shima_〈s〉" \
+  --seed 〈100 ＋ s〉 --waku 最初のポケモン:〈s − 1〉 --hours "$AITE_HOURS" --out "$OUT/aite_〈s〉"
+#    （上の --workers 11 は、KYOTSU_HIKISU の --workers 47 より後に書くので、こちらが効く）
+#  8-1 比べる相手の評価: 最良どうしと、島ごとの対を、種 1000・2000 本で（差は結果のファイルだけ。標準出力は対の読みの数と、
+#      届かなかった相手の数・割合の最大）
+AITE=〈"$OUT/aite_<s>" を、空白で区切って全部〉
+$PY "$S/hikaku.py" $KYOTSU_HIKISU --seed 1000 --n 2000 --mikan-max 0.01 --koeta-toki saisho \
+  --shima $SHIMA --aite $AITE --out "$OUT/hikaku"

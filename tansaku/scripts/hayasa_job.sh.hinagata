@@ -1,0 +1,26 @@
+#!/bin/bash
+# 本物のモデルの、計算の速さと大きさの測り（hakaru_hayasa.py）を、1 NUMA（48 コア）で 1 本回すジョブのひな形。
+# 〈…〉の所を、運転の役が、前の試しのジョブ（2026-12-02 の 1 NUMA の試し）の台本と同じ形に合わせて埋める。
+# 既定の値で、測りの合計は 15〜20 分ほどの見込み（働き手 12・24・47 で 4 分ずつ ＋ 準備と (a)(b)(c)）。walltime は 45 分。
+# 統括の側の物は /tmp に置かない（logs/ の下に直に）。構成側の区画には、何も書かない。
+#PBS -q 〈t1-share〉
+#PBS -l select=1:nnumas=1
+#PBS -l walltime=00:45:00
+#PBS -W group_list=〈グループ〉
+#PBS -j oe
+#PBS -o 〈/data/a992211/hpat2/logs/search/hayasa/job.log〉
+
+set -u
+P=〈/data/a992211/hpat2/logs/search/tansaku_置き場〉      # tansaku フォルダの親
+Y=〈/data/a992211/hpat2/logs/search/yakusoku〉            # api/ を持つフォルダ（v0.9 の約束の写し）
+M=〈/data/a992211/hpat2/logs/search/model_v0-d4〉         # モデルの写しの場所（運転の役が置いた物）
+OUT=〈/data/a992211/hpat2/logs/search/hayasa〉
+mkdir -p "$OUT"
+export TANSAKU_YAKUSOKU="$Y"
+export PYTHONIOENCODING=utf-8
+python3 -X utf8 -B "$P/tansaku/scripts/hakaru_hayasa.py" \
+  --model 〈<モジュール>:<クラス>〉 --model-root "$M" --out "$OUT" \
+  --workers-list 12,24,47 --shima-byo 240
+rc=$?
+echo "終わりの値: $rc"
+exit $rc   # 終わりの値を、ジョブの終わりの値として、そのまま返す（版 0.6.1）

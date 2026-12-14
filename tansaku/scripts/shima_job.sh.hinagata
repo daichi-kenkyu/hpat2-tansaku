@@ -1,0 +1,61 @@
+#!/bin/bash
+# 本番の探索: 1 NUMA（48 コア）の 1 本のジョブの中で、島を 4 本まで並べる（働き手 11 × 4 ＋ 親 4 ＝ 48 プロセス）ひな形
+# （版 0.6。X34 の Z02・Z03・Z10・Z11・2-1）。〈…〉の所を、運転の役が埋める（埋めた後の台本は、2 段目で封じる）。
+#
+# KAI（ジョブの別）と SEEDS（このジョブで回す種の並び）:
+#   shokai        … 初回。種 ＝ 4J+1〜4J+4（島の数を超える種と、出発点の確かめで外した選択肢の種は、並べない）。
+#                   出力先に前の保存があれば、島は止まる（--shokai。Z02）。HOURS ＝ 島の時間。
+#   mawashinaoshi … 回し直し。働き手の失敗（終わりの値 5）で終わった島と、結果の無い島だけを並べる（1 回まで）。
+#                   島ごとの時間 ＝ 島の時間 − その島の経った時間（nokori.py の「残りの時間（時）」）。
+#   encho         … 延長。nobasu.py が「延ばす島」と出した島だけを並べる（1 回だけ）。HOURS ＝ 島の時間（9 節で直した値）。
+#   時間で止まった島（終わりの値 2）は、延長のときのほかは、投げ直さない。止まった島（3）は回し直さない。
+# 回した種・ジョブの別・終わりの値を、"$OUT/kaisu.log" に 1 行ずつ足す（初回・回し直し・延長の回数の記録。Z03・2-1）。
+# 統括の側の物は /tmp に置かない。構成側の区画には、何も書かない。本番の出力先は、けいこの出力先と別にする（Z02）。
+#PBS -q 〈t1-share〉
+#PBS -l select=1:nnumas=1
+#PBS -l walltime=〈島の時間（回し直しなら、残りの時間の最大） ＋ 30 分。決め 9〉
+#PBS -W group_list=〈グループ〉
+#PBS -j oe
+#PBS -o 〈/data/a992211/hpat2/logs/search/honban/job_〈KAI〉_J〈番号〉.log〉
+
+set -u
+J=〈このジョブの番号。0 から〉
+KAI=〈shokai か mawashinaoshi か encho〉
+SEEDS="〈このジョブで回す種を空白で区切って。4 つまで〉"
+SHIMA_JIKAN=〈島の時間（時。その 2 の 12 節の式で直した値。2 段目で封じる）〉
+JITEN=0.5,1,2,4                                           # 途中の作戦を残す時点（変えない）
+P=〈tansaku フォルダの親〉
+Y=〈約束の置き場〉
+M=〈固めたモデルの写し〉
+KYOTSU=〈共通の設定の JSON（時間帯・覚えの上限）〉
+JK=〈jk_wo_tsukuru.py で作った値のファイル（2 段目で封じる）〉
+ST="$P/tansaku/an/settei_honban_an_2026-12-03.json"
+GYO="$P/tansaku/an/gyo_honban_an_2026-12-03.json"
+OUT=〈/data/a992211/hpat2/logs/search/honban〉
+MODEL=〈<モジュール>:<クラス>〉
+export TANSAKU_YAKUSOKU="$Y"
+export PYTHONIOENCODING=utf-8
+PY="python3 -X utf8 -B"
+S="$P/tansaku/scripts"
+mkdir -p "$OUT"
+pids=""
+for SEED in $SEEDS; do
+  case "$KAI" in
+    shokai)        HOURS="$SHIMA_JIKAN"; SHOKAI="--shokai" ;;
+    mawashinaoshi) HOURS=$($PY "$S/nokori.py" --shima "$OUT/shima_$SEED" --shima-jikan "$SHIMA_JIKAN" --kazu-dake nokori)
+                   SHOKAI="" ;;
+    encho)         HOURS="$SHIMA_JIKAN"; SHOKAI="" ;;
+    *) echo "KAI が違う"; exit 1 ;;
+  esac
+  $PY "$S/shima.py" --model "$MODEL" --model-root "$M" --kyotsu "$KYOTSU" --jk "$JK" \
+    --settei "$ST" --gyo "$GYO" --workers 11 --hours "$HOURS" --seed "$SEED" \
+    --waku "最初のポケモン:$((SEED - 1))" --jiten "$JITEN" --jiten-made "$SHIMA_JIKAN" $SHOKAI \
+    --out "$OUT/shima_$SEED" > "$OUT/shima_${SEED}_${KAI}.stdout" 2>&1 &
+  eval "pid_$SEED=$!"
+  pids="$pids $SEED"
+done
+for SEED in $pids; do
+  eval "wait \$pid_$SEED"; rc=$?
+  echo "種 $SEED	$KAI	終わりの値 $rc	ジョブ $J" | tee -a "$OUT/kaisu.log"      # 種と終わりの値を組で出す（2-1）
+done
+exit 0

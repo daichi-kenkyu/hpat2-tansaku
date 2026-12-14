@@ -1,0 +1,35 @@
+#!/bin/bash
+# 測り直し（hakaru_jun.py）を 1 NUMA（48 コア）で 1 本回すジョブのひな形（版 0.6.3。X34 の Z08・Z09 の (5)・Z11、X36 の X36-3・X36-7・X36-10-6、X37 の X37C-07）。
+# 全部の引数を、字で書く（設定・形の決め・値のファイル・共通の設定〔時間帯と覚えの上限〕・伺う線を省けない形）。
+# 終わりの値が 0 のときだけ、次へ進む。3 は止めた（本人に知らせる。その 2 の 12-5）。ほかの値は、誤りとして、直して測り直す。
+#   終わりの値の一覧: 0 ＝ 終わり／2 ＝ 引数の読み取りの段の誤り（要る引数が無い、数でない字）／3 ＝ 止めた／
+#   4 ＝ 読み取りの後の確かめの誤り（共通の設定・値のファイル・探索の決め・形の決め・伺う線の値の形）／ほか ＝ 誤り。
+# 伺う線（--ukagau-sen）は 13（その 2 の 12-5-9。決める人の答えで決まった値を、2026-12-06 に、統括が入れた。
+# 罰のもとで途中で終えた本数が、どれかの島で 13 以上なら、止まって、本人に伺う）。
+# 統括の側の物は /tmp に置かない。構成側の区画には、何も書かない。
+#PBS -q 〈t1-share〉
+#PBS -l select=1:nnumas=1
+#PBS -l walltime=01:00:00
+#PBS -W group_list=〈グループ〉
+#PBS -j oe
+#PBS -o 〈/data/a992211/hpat2/logs/search/hakarinaoshi/job.log〉
+
+set -u
+P=〈tansaku フォルダの親〉
+Y=〈約束の置き場（api/ を持つフォルダ）〉
+M=〈固めたモデルの写し〉
+KYOTSU=〈共通の設定の JSON（kyotsu_settei.json.hinagata を埋めた物）〉
+JK=〈jk_wo_tsukuru.py で作った値のファイル〉
+ST="$P/tansaku/an/settei_honban_an_2026-12-03.json"
+GYO="$P/tansaku/an/gyo_honban_an_2026-12-03.json"
+OUT=〈/data/a992211/hpat2/logs/search/hakarinaoshi〉
+mkdir -p "$OUT"
+export TANSAKU_YAKUSOKU="$Y"
+export PYTHONIOENCODING=utf-8
+python3 -X utf8 -B "$P/tansaku/scripts/hakaru_jun.py" --model 〈<モジュール>:<クラス>〉 --model-root "$M" \
+  --kyotsu "$KYOTSU" --jk "$JK" --settei "$ST" --gyo "$GYO" \
+  --shima 4 --workers 11 --byo 1800 --waku-shurui 最初のポケモン --shima-jikan 6 \
+  --ukagau-sen "13" --out "$OUT"
+rc=$?
+echo "終わりの値: $rc"
+exit $rc   # 終わりの値を、ジョブの終わりの値として、そのまま返す（版 0.6.1。版 0.6.2・0.6.3 も同じ）
