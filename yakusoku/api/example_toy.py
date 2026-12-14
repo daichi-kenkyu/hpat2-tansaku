@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""作り物の小さなモデル（約束 0.6.0 の使い方の例）。
+"""作り物の小さなモデル（約束 0.7.0 の使い方の例）。
 
 名前も、値も、仕組みも、すべて作り物である（実際のゲームの物ではない。写さない）。
 約束の使い方（ask に問う・rng から流れを取る・tally に数えさせる・状態を素の値の木にする）だけを見る。
@@ -18,10 +18,20 @@
 - 全滅したら、戻される所から全滅した所まで戻る（戻る途中の野生の出会いも模擬する）。
 - 「鍛える」で先頭が倒れたら、その「鍛える」を終える（届かなかった印）。「探す」「鍛える」の出会いの数は、状態に入れる。
 - trace の名前・数・戦闘の印は、tally.tracing が真のときだけ作る。
+- 「戦闘の手」の技の組の並べ方は、モデルを作るときの move_order による（0.7.0）。"見込み"（既定）では、作り物の世界の
+  ダメージの見込み（_expect。乱数を引かずに、運に依る所〔急所・幅〕の平均と、当たる割合から計算する）の大きい順。
+  同じなら、技の一覧の上から。"一覧" では、技の一覧の上から（0.6.0 と同じ）。入れ替え・道具・ボール・逃げるの並びは
+  変えない。
+- 技の並びは、1 つの戦闘の中で、相手・場に出ている個体・その個体の技の組の組み合わせごとに、初めて問う時に 1 度だけ
+  決め、状態（"技の並び"）に入れる。後で問う時は、決めた並びから PP の残る技を、その順のまま返す。戦闘が終わったら
+  捨てる。見込みの計算では、画面に出ない強さ（"強"）を、通しごとの値でなく、平均の値（MEAN_STRENGTH）に置く。
+- カーソルの回数は、選択肢の並びの位置でなく、作り物の画面の位置で数える（技は、画面の技の一覧の中の位置。並べ方で
+  変わらない。_Run.cursor）。
+- 「戦闘の手」は、選択肢が 1 つだけでも問う。
 """
 from api.section_model_api import (
-    GT_MOVE_SEG, GT_OTHER, GT_TEXT, LOOP_CAPS, NUM_MAX, CatalogEntry, Enable, Event, SectionModel, Segment,
-    dump_state, load_state, make_time_table,
+    GT_MOVE_SEG, GT_OTHER, GT_TEXT, LOOP_CAPS, MOVE_ORDER_DEFAULT, NUM_MAX, CatalogEntry, Enable, Event, SectionModel,
+    Segment, dump_state, load_state, make_time_table,
 )
 
 BEATS = {"赤": "緑", "緑": "青", "青": "赤"}   # 作り物の相性（左が右に強い）
@@ -42,6 +52,7 @@ MOVES = {
     "技イ": ("無", 40, 100, 30), "赤の技": ("赤", 50, 95, 15), "青の技": ("青", 50, 95, 15), "緑の技": ("緑", 50, 95, 15),
     "技ハ": ("無", 70, 85, 10), "技ニ": ("緑", 65, 90, 10), "技ホ": ("無", 20, 100, 9999),
 }
+MEAN_STRENGTH = 1.5           # 画面に出ない強さ（"強"。0〜3 の 4 通りが同じ割合）の平均の値（見込みの計算にだけ使う）
 LEARN_AT = {7: "技ハ"}        # このレベルで覚えようとする技
 MAX_MOVES = 2                 # 作り物の決まり: 技は 2 つまで
 TURN_CAP = 60                 # 1 回の戦闘のターンの数の上限（計算の守り）
@@ -137,6 +148,23 @@ def _hit(ev, seat, i, atk, df, move, dtype):
     return max(1, dmg * (85 + ev.below(16, seat, "幅", i)) // 100)
 
 
+def _expect(atk, df, move, dtype):
+    """作り物の世界のダメージの見込み（_hit の平均。乱数を引かない）。比べるだけなので、
+    （当たる割合〔100 のうち〕）×（急所の重み 15 と 1）×（幅の 16 通り）の和にする（本当の平均の 100×16×16 倍）。
+    相手の残りの HP では頭打ちにしない。atk には、画面に出ない強さを平均の値（MEAN_STRENGTH）に置いた値を渡す
+    （半端の 0.5 を含みうる。2 進の小数でちょうど表せる値なので、どのプロセスでも同じ値になる）。"""
+    mtype, power, acc, _ = MOVES[move]
+    base = power * atk // (8 * df) + 1
+    if BEATS.get(mtype) == dtype:
+        base *= 2
+    elif BEATS.get(dtype) == mtype:
+        base = (base + 1) // 2
+    total = 0
+    for weight, dmg in ((15, base), (1, base * 3 // 2)):
+        total += weight * sum(max(1, dmg * (85 + r) // 100) for r in range(16))
+    return acc * total
+
+
 def _who(field):
     """「個体<番号>」を、手順書の言葉に（番号から、そのまま決まる）。"""
     return WHO_TEXT.get(int(field[2:]), field) if field.startswith("個体") else field
@@ -145,8 +173,9 @@ def _who(field):
 class _Run:
     """1 回の区間の模擬（作り物の世界の決まりを、ここに書く）。"""
 
-    def __init__(self, st, ask, rng, tally):
+    def __init__(self, st, ask, rng, tally, move_order=MOVE_ORDER_DEFAULT):
         self.st, self.ask, self.rng, self.t = st, ask, rng, tally
+        self.move_order = move_order   # 「戦闘の手」の技の組の並べ方（"見込み" か "一覧"）
         self.bid = ""
         self.bq = False   # いま問うている問いの鍵に、欄「戦闘」があるか（「この相手との全滅の回数」を読めるか）
         self.c = None     # 戦闘の中の、いまの様子（自分・相手・相手への行動の回数・相手が使った技）
@@ -351,6 +380,36 @@ class _Run:
             return self._fight(bid, foes, wild, intent, wild_key, stream or bid, ball_ok)
         finally:
             self.c = None   # 戦闘が終わったら、戦闘の量は読めない
+            self.st["技の並び"] = {}   # 戦闘が終わったら、この戦闘で決めた技の並びを捨てる
+
+    def hand_moves(self, me, foe):
+        """「戦闘の手」の技の組: PP の残る技を、この戦闘で決めた並びの順に（無ければ「技:技ホ」だけ）。
+        並びは、相手・個体・技の組の組み合わせごとに、この戦闘で初めて問う時に 1 度だけ決めて、状態に入れる。"""
+        names = [mv[0] for mv in me["技"]]
+        memo = self.st.setdefault("技の並び", {})
+        k = "%s/個体%d/%s" % (foe["種"], me["番"], "・".join(sorted(names)))
+        order = memo.get(k)
+        if order is None:
+            order = list(names)
+            if self.move_order == "見込み":
+                # ダメージの見込みの大きい順（同じなら、技の一覧の上から ＝ 並べ替えは安定）。乱数を引かない。
+                # 画面に出ない強さは、平均の値に置く（通しごとの値を使わない）
+                fsp = SPECIES[foe["種"]]
+                atk = SPECIES[me["種"]][2] + me["Lv"] + MEAN_STRENGTH
+                df = fsp[3] + foe["Lv"]
+                order = sorted(names, key=lambda m: -_expect(atk, df, m, fsp[0]))
+            memo[k] = order
+        pp = dict((mv[0], mv[1]) for mv in me["技"])
+        return tuple("技:" + m for m in order if pp.get(m, 0) > 0) or ("技:技ホ",)
+
+    @staticmethod
+    def cursor(me, opts, act):
+        """作り物の画面で、行動を選ぶまでのカーソルの回数（並べ方に依らない）。技は、画面の技の一覧の中の位置
+        （「技ホ」は 0）。ほかの手は、1 ＋ 技でない選択肢の中の位置。"""
+        if act.startswith("技:"):
+            names = [mv[0] for mv in me["技"]]
+            return names.index(act[2:]) if act[2:] in names else 0
+        return 1 + [o for o in opts if not o.startswith("技:")].index(act)
 
     def _fight(self, bid, foes, wild, intent, wild_key, stream, ball_ok):
         st, t = self.st, self.t
@@ -374,15 +433,15 @@ class _Run:
                 act = "逃げる"
                 t.count("cursor", 2)
             else:
-                moves = tuple("技:" + mv[0] for mv in me["技"] if mv[1] > 0) or ("技:技ホ",)
+                moves = self.hand_moves(me, foe)
                 others = tuple("入れ替え:個体%d" % m["番"] for m in st["手"] if m is not me and m["HP"] > 0)
                 drug = ("道具:薬A",) if st["道具"].get("薬A", 0) > 0 else ()
                 ball = ("ボール:玉A",) if ball_ok and st["道具"].get("玉A", 0) > 0 else ()
                 opts = (ball + moves if intent == "捕まえる" else moves) + others + drug
                 opts += (() if intent == "捕まえる" else ball) + (("逃げる",) if wild else ())
                 key = "戦闘の手/%s/%s/個体%d" % (bid, foe["種"], me["番"])
-                act, _ = self.q(key, opts, bid) if len(opts) > 1 else (opts[0], 0)
-                t.count("cursor", opts.index(act))
+                act, _ = self.q(key, opts, bid)   # 選択肢が 1 つだけでも問う
+                t.count("cursor", self.cursor(me, opts, act))
             self.bt("turn", who="自分")
             t.count("confirm", 2)
             c["acts"] += 1
@@ -742,17 +801,19 @@ class _Run:
 
 
 class ToyModel(SectionModel):
-    version = "toy-61"
+    version = "toy-71"
 
-    def __init__(self, time_band=None):
-        super().__init__(time_band)
+    def __init__(self, time_band=None, move_order=MOVE_ORDER_DEFAULT):
+        super().__init__(time_band, move_order)   # move_order の値は、約束の側で確かめる
         self._table = make_time_table(_TIME_ROWS)
 
     def n_sections(self):
         return 3
 
     def initial_state(self):
-        return {"所": "はじまりの家", "戻": "はじまりの家", "金": 300, "道具": {}, "手": [], "済": [], "歩": {}}
+        # "技の並び": この戦闘で決めた技の並び（相手・個体・技の組 → 技の名前の並び。戦闘の外では空）
+        return {"所": "はじまりの家", "戻": "はじまりの家", "金": 300, "道具": {}, "手": [], "済": [], "歩": {},
+                "技の並び": {}}
 
     def segments(self, k):
         return SEGMENTS[k]
@@ -768,8 +829,8 @@ class ToyModel(SectionModel):
 
     def simulate(self, k, state, ask, rng, tally):
         st = load_state(dump_state(state))   # 入口の状態を書き換えないように、写してから使う（写すのは境目だけ）
-        run = _Run(st, ask, rng, tally)
-        ok = (run.section0, run.section1, run.section2)[k]()
+        run = _Run(st, ask, rng, tally, self.move_order)
+        ok =(run.section0, run.section1, run.section2)[k]()
         return st if ok else None
 
     def observe(self, state):

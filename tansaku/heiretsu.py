@@ -41,6 +41,15 @@ class NarabiError(RuntimeError):
     """並べた働き手が使えなくなった（止まった・返事が合わない・時間切れ・準備の失敗）。持つのは、種類の名前だけ。"""
 
 
+def han_no_chigai(meta: Any, han: str) -> str:
+    """働き手の準備の応答（meta）の探索の版を、親の版 han と照らす（版 0.7.2。X64-16）。合えば空の字、欠けか違いなら理由。"""
+    if not isinstance(meta, dict) or type(meta.get("探索の版")) is not str:
+        return "働き手が、探索の版を返さない"
+    if meta["探索の版"] != han:
+        return "働き手の探索の版が、親と違う"
+    return ""
+
+
 def _shurui(cls: Any) -> str:
     """クラスの種類の名前。モデルが自分で作ったクラスの名前は出さず（どんな字も入りうるので）、標準の基のクラスの名前に直す。"""
     for c in getattr(cls, "__mro__", ()):
@@ -269,6 +278,14 @@ class Narabi:
             elif (msg[1], msg[2]) != first:
                 self._kowasu()
                 raise NarabiError("働き手の間で、モデルか実行者モデルの印が違う")
+        # 版 0.7: 働き手が、親と同じ版の探索のプログラムを読み込んだかを照らす（約束の置き場に、別の版の tansaku/ が
+        # あると、働き手の sys.path でそちらが先に見つかりうる。2026-12-10 に、不老の試験で見つけた）
+        from . import HAN as _HAN
+        # 版 0.7.2（X64-16）: 版の字が無い応答も止める（欠けと違いの両方）
+        why = han_no_chigai(first[1], _HAN)
+        if why:
+            self._kowasu()
+            raise NarabiError(why)
         self.K = first[0]
         self.meta = dict(first[1])
         self.meta["働き手の数"] = self.n

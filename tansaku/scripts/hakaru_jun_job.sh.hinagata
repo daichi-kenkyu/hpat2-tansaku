@@ -21,7 +21,7 @@ M=〈固めたモデルの写し〉
 KYOTSU=〈共通の設定の JSON（kyotsu_settei.json.hinagata を埋めた物）〉
 JK=〈jk_wo_tsukuru.py で作った値のファイル〉
 ST="$P/tansaku/an/settei_honban_an_2026-12-03.json"
-GYO="$P/tansaku/an/gyo_honban_an_2026-12-03.json"
+GYO="$P/tansaku/an/gyo_honban_an_2026-12-03.json"   # 版 0.7.2（決め 23）: 測り直しは、最初の探索の形の決め（2026-12-03）のまま、新しいモデルで測る（式に入るのは、モデルの速さの変わりだけ）。替えない
 OUT=〈/data/a992211/hpat2/logs/search/hakarinaoshi〉
 mkdir -p "$OUT"
 export TANSAKU_YAKUSOKU="$Y"

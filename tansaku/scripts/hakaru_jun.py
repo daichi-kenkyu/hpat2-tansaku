@@ -69,7 +69,7 @@ BUHIN = os.path.abspath(os.path.join(HERE, os.pardir, os.pardir))
 if BUHIN not in sys.path:
     sys.path.insert(0, BUHIN)
 
-from tansaku import HAN, heiretsu, henkou, iriguchi, jikkosha, tansaku, yakusoku   # noqa: E402
+from tansaku import HAN, heiretsu, henkou, iriguchi, jikkosha, kirikae, tansaku, yakusoku   # noqa: E402
 
 TSUKURIMONO = os.path.join(BUHIN, "tansaku", "jikkosha_tsukurimono.json")
 
@@ -115,9 +115,14 @@ def ko(a):
     try:
         A = yakusoku.yomu()
         jk_data = _yomu(a.jk)
+        gd = _yomu(a.gyo)
+        # 版 0.7.2（X64-18）: 島の入口と同じに、形の決めを照らし、切り替えを、モデルを作る前に当てる
+        henkou.gyo_kensa(gd)
+        kk = kirikae.tsukuru(gd)
+        kirikae.yakusoku_to_terasu(A, kk)
+        kirikae.oku(kk)
         model = yakusoku.moderu(a.model, a.model_root, a.jikantai)
         st = tansaku.TansakuSettei(_yomu(a.settei))
-        gd = _yomu(a.gyo)
         through = model.through_rows()
         out["通しを終えられる表がある"] = through is not None
         if through is None:
@@ -292,11 +297,9 @@ def main(argv):
         # 版 0.6.2（X36-6・X36-3）: 子を立てる前に、探索の決め・形の決め・伺う線も確かめる（だめなら入口の誤り 4）
         honsu = settei_wo_tashikameru(a.settei)
         gd = _yomu(a.gyo)
-        if not isinstance(gd, dict):
-            raise ValueError("形の決めは JSON の物（辞書）")
-        henkou.GyoSettei(gyo_max=gd.get("gyo_max", 80), joken_max=gd.get("joken_max", 3),
-                         gyo_tsuika=gd.get("gyo_tsuika", 0), kizami=gd.get("kizami", henkou.KIZAMI_KITEI),
-                         shurui=None, kotei=[])
+        # 版 0.7.2（X64-18）: 島の入口と同じ照らし（型・項目・種類の名前・値域）と、切り替えの名前の照らし
+        henkou.gyo_settei_kara(gd)
+        kirikae.yakusoku_to_terasu(yakusoku.yomu(), kirikae.tsukuru(gd))
         sen = sen_wo_yomu(a.ukagau_sen)
     except Exception as e:
         sys.stdout.write(json.dumps({"終わり方": "入口の誤り", "種類": heiretsu._shurui(type(e))}, ensure_ascii=False) + "\n")

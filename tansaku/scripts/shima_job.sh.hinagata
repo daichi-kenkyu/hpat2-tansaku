@@ -24,27 +24,41 @@ KAI=〈shokai か mawashinaoshi か encho〉
 SEEDS="〈このジョブで回す種を空白で区切って。4 つまで〉"
 SHIMA_JIKAN=〈島の時間（時。その 2 の 12 節の式で直した値。2 段目で封じる）〉
 JITEN=0.5,1,2,4                                           # 途中の作戦を残す時点（変えない）
-P=〈tansaku フォルダの親〉
-Y=〈約束の置き場〉
+KI=〈止めた木（置いた後は書き換えない）〉
+ICHIRAN=〈固定した指紋の一覧（止めた時に書いた物。sha256sum の形）〉
+HOKA=〈木の外の入力〔形の決めの JSON・値のファイル・共通の設定〕の固定した一覧（絶対の道）〉
+Y=〈約束の置き場（版 0.7: 古い tansaku/ が並ばない置き場。働き手が古い版を読まないため）〉
 M=〈固めたモデルの写し〉
 KYOTSU=〈共通の設定の JSON（時間帯・覚えの上限）〉
 JK=〈jk_wo_tsukuru.py で作った値のファイル（2 段目で封じる）〉
-ST="$P/tansaku/an/settei_honban_an_2026-12-03.json"
-GYO="$P/tansaku/an/gyo_honban_an_2026-12-03.json"
+GYO_NA=〈形の決めの JSON の、tansaku/an/ の中の名前（版 0.7.2: 写しの中の物を使う。本番 ＝ gyo_v2_honban_*、比べ ＝ gyo_v2_hikaku_*。どの入口にも同じ物）〉
 OUT=〈/data/a992211/hpat2/logs/search/honban〉
 MODEL=〈<モジュール>:<クラス>〉
 export TANSAKU_YAKUSOKU="$Y"
 export PYTHONIOENCODING=utf-8
 PY="python3 -X utf8 -B"
-S="$P/tansaku/scripts"
 mkdir -p "$OUT"
+# 7-6（版 0.7.2。X64-04）: 止めた木を、このジョブだけの置き場に写し、固定した一覧と、走る前と後に照らす（基準は、いつも
+# 固定した一覧。写しの元と先を比べない）。木の外の入力も、固定した一覧と照らす。前で違えば、島を回さない。後で違えば、
+# このジョブの出力に「採らない」の印を置き、終わりの値を 1 にする（出力は使えない）
+P="$OUT/prog_${KAI}_J${J}"
+test -e "$P" && { echo "写しの置き場が、もうある。止める"; exit 1; }
+mkdir -p "$P" && cp -rp "$KI/tansaku" "$KI/dougu" "$P/" || { echo "写せない。止める"; exit 1; }
+$PY "$P/dougu/kotei_terasu.py" --ichiran "$ICHIRAN" --ki "$P" --mae tansaku/ dougu/ --hoka "$HOKA" > "$P/terasu_mae.txt" 2>&1
+rc=$?; echo "照らし（前）$rc	$KAI	ジョブ $J" | tee -a "$OUT/kaisu.log"
+if [ "$rc" -ne 0 ]; then echo "固定した一覧と違う。止める"; exit 1; fi
+S="$P/tansaku/scripts"
+ST="$P/tansaku/an/settei_honban_an_2026-12-03.json"
+GYO="$P/tansaku/an/$GYO_NA"
 pids=""
 for SEED in $SEEDS; do
   case "$KAI" in
     shokai)        HOURS="$SHIMA_JIKAN"; SHOKAI="--shokai" ;;
+    # 回し直し: 途中の保存があれば続きから（--tsuzuki）。何も無い島（保存・時点・結果のどれも無い）だけ、初回の形で回す
     mawashinaoshi) HOURS=$($PY "$S/nokori.py" --shima "$OUT/shima_$SEED" --shima-jikan "$SHIMA_JIKAN" --kazu-dake nokori)
-                   SHOKAI="" ;;
-    encho)         HOURS="$SHIMA_JIKAN"; SHOKAI="" ;;
+                   if [ -e "$OUT/shima_$SEED/tochu.json" ]; then SHOKAI="--tsuzuki"; else SHOKAI="--shokai"; fi ;;
+    # 延長: 必ず続きから（--tsuzuki。保存が無いか、始めた時の印が合わなければ、島は止まる ＝ 最初から回さない。X64-07）
+    encho)         HOURS="$SHIMA_JIKAN"; SHOKAI="--tsuzuki" ;;
     *) echo "KAI が違う"; exit 1 ;;
   esac
   $PY "$S/shima.py" --model "$MODEL" --model-root "$M" --kyotsu "$KYOTSU" --jk "$JK" \
@@ -58,4 +72,10 @@ for SEED in $pids; do
   eval "wait \$pid_$SEED"; rc=$?
   echo "種 $SEED	$KAI	終わりの値 $rc	ジョブ $J" | tee -a "$OUT/kaisu.log"      # 種と終わりの値を組で出す（2-1）
 done
+$PY "$P/dougu/kotei_terasu.py" --ichiran "$ICHIRAN" --ki "$P" --mae tansaku/ dougu/ --hoka "$HOKA" > "$P/terasu_ato.txt" 2>&1
+rc=$?; echo "照らし（後）$rc	$KAI	ジョブ $J" | tee -a "$OUT/kaisu.log"
+if [ "$rc" -ne 0 ]; then
+  for SEED in $pids; do echo "走った後の照らしが合わない（ジョブ $J $KAI）" > "$OUT/shima_$SEED/採らない.txt"; done
+  exit 1
+fi
 exit 0

@@ -34,10 +34,11 @@ import time
 import warnings
 from typing import Any, Dict, List, Optional, Tuple
 
-from . import HAN, erabu, heiretsu, henkou, hyoka, jikkosha, ransu, tansaku, yakusoku
+from . import HAN, erabu, heiretsu, henkou, hyoka, jikkosha, kirikae, ransu, tansaku, yakusoku
 from .hyo import Hyo
 
 TOCHU = "tochu.json"
+TORANAI = "採らない.txt"      # 版 0.7.2: ジョブの台本が、走った後の照らし（7-6）が合わなかった島に置く印
 KEKKA = "kekka.json"
 HYO = "saiyo.tsv"
 JITEN = "jiten.json"
@@ -192,13 +193,22 @@ def _junbi(a: Any, jikantai: Any = "") -> Dict[str, Any]:
     jk_data = _yomu_json(jk_path)
     jk = jikkosha.Jikkosha(jk_data, not a.game_dake, _ichi(a.ichi))
     band = a.jikantai if jikantai == "" else jikantai
+    gd = _yomu_json(getattr(a, "gyo", None))
+    # 版 0.7.2（X64-06）: 形の決めを渡したなら、どの入口でも、モデルを作る前に、型・項目・種類の名前・値域を照らす
+    if getattr(a, "gyo", None):
+        henkou.gyo_kensa(gd)
+    # 版 0.7: 比べの切り替え（形の決めの「切り替え」）を、モデルを読み込む前に当てる（働き手にも、環境で渡る）
+    kk = kirikae.tsukuru(gd if isinstance(gd, dict) else None)
+    kirikae.yakusoku_to_terasu(A, kk)
+    kirikae.oku(kk)
     model = yakusoku.moderu(a.model, a.model_root, band)
-    return {"A": A, "jk": jk, "jk_data": jk_data, "model": model, "gd": _yomu_json(getattr(a, "gyo", None)),
-            "moto": {"探索の版": HAN, "モデル": yakusoku.moderu_no_na(model), "モデルのコード": yakusoku.moderu_no_hash(model),
+    moto_kirikae = {} if not kk["切り替え"] else {"切り替え": kirikae.kiroku(kk)}
+    return {"A": A, "jk": jk, "jk_data": jk_data, "model": model, "gd": gd,
+            "moto": dict(moto_kirikae, **{"探索の版": HAN,"モデル": yakusoku.moderu_no_na(model), "モデルのコード": yakusoku.moderu_no_hash(model),
                      "約束": A.API_VERSION, "約束の指紋": yakusoku.shimon(), "実行者モデル": jk.shimon()[:16],
                      "値のファイルの指紋": yakusoku.file_no_shimon(jk_path),
                      "作り物の値": jk.tsukurimono, "人の時間を足した": jk.ningen, "値の位置": dict(jk.ichi),
-                     "時刻帯": band}}
+                     "時刻帯": band})}
 
 
 def _narabi(a: Any, j: Dict[str, Any], jikantai: Any = "") -> Any:
@@ -247,7 +257,8 @@ def _hajime(A: Any, model: Any, how: str) -> List[tuple]:
     if how == "kara":
         return []
     rows = model.through_rows()
-    return [] if rows is None else [tuple(r) for r in rows]
+    # 版 0.7: 比べの切り替えで除く選択肢の行と、変えてよい種類の外の行は、消す（切り替えが無ければ、そのまま）
+    return [] if rows is None else kirikae.hyo_wo_kezuru([tuple(r) for r in rows])
 
 
 def _waku(A: Any, model: Any, spec: str, kotei: List[tuple]) -> Any:
@@ -276,9 +287,10 @@ def _shima_no_katachi(A: Any, model: Any, gd: Dict[str, Any], waku_spec: Optiona
     waku = None
     if waku_spec:
         kotei, waku = _waku(A, model, waku_spec, kotei)
-    gyo = henkou.GyoSettei(gyo_max=gd.get("gyo_max", 80), joken_max=gd.get("joken_max", 3),
-                           gyo_tsuika=gd.get("gyo_tsuika", 0), kizami=gd.get("kizami", henkou.KIZAMI_KITEI),
-                           shurui=None if not shurui else shurui.split(","), kotei=[r[0] for r in kotei])
+    sh = None if not shurui else shurui.split(",")
+    # 版 0.7: 「最初の手順書と同じ種類だけにする」の切り替え。版 0.7.2: 「外す種類」（トレーナーを全部戦うに固定）も
+    sh = kirikae.kaeteyoi_shurui(A, sh)
+    gyo = henkou.gyo_settei_kara(gd, shurui=sh, kotei=[r[0] for r in kotei])
     kk = {k[0] for k in kotei}
     tooshi = kotei + [r for r in _hajime(A, model, "tooshi") if r[0] not in kk]
     hajime = kotei + [r for r in _hajime(A, model, hajime_how) if r[0] not in kk] if hajime_how != "detarame" else None
@@ -362,7 +374,8 @@ def _shima_no_shirushi(j: Dict[str, Any], a: Any, st: Any, kata: Dict[str, Any],
                      "探索の決め": st.kiroku(), "形の決め": kata["gyo"].kiroku(), "罰": batsu.kiroku(),
                      "固定の行": [list(r) for r in kata["kotei"]], "出発点": a.hajime,
                      "出発点の表の指紋": None if kata["hajime"] is None else Hyo(kata["hajime"], A).shimon(),
-                     "変えてよい種類": a.shurui, "枠": kata["waku"], "元の種": a.seed})
+                     "変えてよい種類": a.shurui, "枠": kata["waku"], "元の種": a.seed,
+                     "切り替え": m.get("切り替え")})
 
 
 def _aite_wo_yomu(a: Any, j: Dict[str, Any], st: Any, kata: Dict[str, Any]) -> Tuple[int, Dict[str, Any]]:
@@ -376,9 +389,11 @@ def _aite_wo_yomu(a: Any, j: Dict[str, Any], st: Any, kata: Dict[str, Any]) -> T
         raise ValueError("相手の島の終わり方が、比べられる物でない")
     if a.seed != 100 + int(k["元の種"]):
         raise ValueError("種が、100 ＋ 相手の島の種でない")
-    for na in ("モデル", "モデルのコード", "約束の指紋", "実行者モデル", "値のファイルの指紋", "時刻帯"):
+    for na in ("探索の版", "モデル", "モデルのコード", "約束の指紋", "実行者モデル", "値のファイルの指紋", "時刻帯"):   # 版 0.7.2: 探索の版も
         if k.get(na) != j["moto"][na]:
             raise ValueError("相手の島と、%sが違う" % na)
+    if not _onaji(k.get("切り替え"), j["moto"].get("切り替え")):     # 版 0.7
+        raise ValueError("相手の島と、切り替えが違う")
     if not _onaji(k.get("探索の決め"), st.kiroku()):
         raise ValueError("相手の島と、探索の決めが違う")
     if _waku_spec(k.get("枠")) != (a.waku or None):
@@ -420,11 +435,18 @@ def main_shima(argv: List[str]) -> int:
                    help="島の時間（時）。これより長い時点は飛ばす（既定は --hours。延ばすジョブでも、最初の島の時間を渡す）")
     p.add_argument("--shokai", action="store_true",
                    help="初回のジョブ: 出力先に前の途中の保存・時点の記録・結果があれば、止まる（Z02）")
+    p.add_argument("--tsuzuki", action="store_true",
+                   help="延長と回し直しのジョブ（版 0.7.2。X64-07）: 出力先の途中の保存（tochu.json）から続ける。保存が無いか、"
+                        "始めた時の印が合わなければ、止まる（最初から回さない）")
     t0 = time.monotonic()
     try:
         a = p.parse_args(argv)
+        if a.shokai and a.tsuzuki:
+            raise ValueError("--shokai と --tsuzuki は、どちらか 1 つ")
         if a.shokai and any(os.path.exists(os.path.join(a.out, f)) for f in (TOCHU, JITEN, KEKKA)):
             raise ValueError("初回なのに、出力先に前の保存がある")
+        if a.tsuzuki and (a.hoshiki != "tansaku" or not os.path.exists(os.path.join(a.out, TOCHU))):
+            raise ValueError("続きからなのに、途中の保存が無い")
         os.makedirs(a.out, exist_ok=True)
         j = _junbi(a)
         A, model = j["A"], j["model"]
@@ -483,9 +505,13 @@ def main_shima(argv: List[str]) -> int:
             return {"終わり": 0, "時間切れ": KODO["時間切れ"]}.get(info["終わり方"], KODO["止まった"])
         shirushi = _shima_no_shirushi(j, a, st, kata, batsu, A)
         sh = tansaku.Shima(nb, model, a.seed, st, gyo, batsu, hajime, enables, catalog, shirushi)
+        tsuzuki_no_jun = None
         try:
             if os.path.exists(tochu):
                 sh.saikai(tochu)
+                tsuzuki_no_jun = sh.jotai.get("巡")
+            elif a.tsuzuki:
+                raise ValueError("続きからなのに、途中の保存が無い")
             jt = _Jiten(A, a.out, jiten, a.hours if a.jiten_made is None else a.jiten_made, t0, shirushi)
         except ValueError as e:
             nb.owaru()
@@ -523,8 +549,11 @@ def main_shima(argv: List[str]) -> int:
         kek["枠"] = waku
         kek["働き手の数"] = a.workers
         kek["秒"] = round(time.monotonic() - t0, 1)
+        if locals().get("tsuzuki_no_jun") is not None:     # 版 0.7.2（X64-07）: 続きから回した時の、続けた巡（保存の巡）
+            kek["続きに使った巡"] = tsuzuki_no_jun
         _kaku_json(os.path.join(a.out, KEKKA), kek)
-        _yoyaku({"終わり方": owari, "種": a.seed, "巡": kek.get("巡"), "模擬の本数": kek.get("模擬の本数"),
+        _yoyaku({**({"続きに使った巡": kek["続きに使った巡"]} if "続きに使った巡" in kek else {}),
+                 "終わり方": owari, "種": a.seed, "巡": kek.get("巡"), "模擬の本数": kek.get("模擬の本数"),
                  "全部の模擬の本数": kek.get("全部の模擬の本数"), "入れ替えた数": kek.get("入れ替えた数"),
                  "エラー": kek.get("エラー", {})})
     except Exception as e:
@@ -550,7 +579,9 @@ def _shima_wo_atsumeru(dirs: List[str], j: Dict[str, Any], st: Any, batsu: hyoka
         k = {}   # type: Any
         rows = None
         p = os.path.join(d, KEKKA)
-        if not os.path.exists(p):
+        if os.path.exists(os.path.join(d, TORANAI)):      # 版 0.7.2（X64-04）: 走った後の照らしが合わなかった島
+            why = "採らない印がある"
+        elif not os.path.exists(p):
             why = "結果が無い"
         else:
             try:
@@ -575,6 +606,10 @@ def _shima_wo_atsumeru(dirs: List[str], j: Dict[str, Any], st: Any, batsu: hyoka
                 why = "実行者モデルか値のファイルが違う"
             elif k.get("時刻帯") != moto["時刻帯"]:
                 why = "時刻帯が違う"
+            elif k.get("探索の版") != moto["探索の版"]:     # 版 0.7.1: 違う版のプログラムで回した島を混ぜない
+                why = "探索の版が違う"
+            elif not _onaji(k.get("切り替え"), moto.get("切り替え")):     # 版 0.7: 比べの切り替えが違う島を混ぜない
+                why = "切り替えが違う"
             elif not _onaji(k.get("探索の決め"), st_k):
                 why = "探索の決めが違う"
             elif not _onaji(k.get("罰"), ba_k):
@@ -1167,6 +1202,9 @@ def main_hikaku(argv: List[str]) -> int:
             elif why is None and any(k.get(na) != moto[na] for na in
                                      ("モデル", "モデルのコード", "約束の指紋", "実行者モデル", "値のファイルの指紋", "時刻帯")):
                 why = "モデルか約束か実行者モデルか時刻帯が違う"
+            elif why is None and (k.get("探索の版") != moto["探索の版"]
+                                  or not _onaji(k.get("切り替え"), moto.get("切り替え"))):   # 版 0.7.2（X64-08）
+                why = "探索の版か切り替えが違う"
             elif why is None and (not _onaji(k.get("探索の決め"), st.kiroku()) or not _onaji(k.get("罰"), batsu.kiroku())):
                 why = "探索の決めか罰が違う"
             elif why is None and "相手の島の種" not in k:

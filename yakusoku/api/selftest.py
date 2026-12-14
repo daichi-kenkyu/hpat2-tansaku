@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""自己検査（約束 0.6.0）。
+"""自己検査（約束 0.7.0）。
 
 使い方（この区画の直下で）:
     python -m api.selftest <モジュール>:<クラス> [--runs 数] [--seed 数] [--through 作戦の表のファイル]
@@ -26,6 +26,22 @@
 .bak など）を含む物、文字から組み立てて動かすコード、作業の場所の外と .tmp の下への書き込み（ファイルの一覧で見ない）。
 
 項目の一覧は ITEMS。符号の意味は section_model_api.py の CODES。
+
+0.7.0 で足した項目（Q07・Q08）: 技の組の並べ方（move_order）の MOVE_ORDERS のそれぞれの値で、モデルを作り直し
+（<クラス>(move_order=<値>)）、元の表ごとに、通しを MOVE_ORDER_RUNS 本まで、形の検査つきで模擬する（Q07）。同じ表・
+同じ種・同じ通しの番号で、2 つの値の、通しの最初の「戦闘の手」の問いを比べ、鍵と選択肢の集まりと、技の組でない選択肢の
+並びが同じかを見る（Q08。技の組の並びは違ってよい。並びが見込みの順かは、約束からは確かめられない）。
+
+Q09（技の並びを戦闘の中で固めることと、並べ方が結果を変えないこと）: 元の表ごとに、通しを MOVE_ORDER_RUNS 本まで、
+(1) 答えの写し: "見込み" のモデルで、作戦の表のとおりに模擬して、問いごとの答え（選択肢の名前と数）を覚え、次に
+"一覧" のモデルで、同じ種で、覚えた答えを順に名前で返して模擬する。問いごとに、鍵・選択肢の集まり・技の組でない
+選択肢の並びが同じか、答えの名前が選択肢にあるか、問いの数が同じかを見て、最後に、区間ごとの結果（回数・時間・出口の
+状態の鍵・届かなかった印など。outcome_digest の、従った行の番号を除いた形）が同じかを見る。
+(2) 戦闘の中で並べ直さない: (1) の "見込み" の通しの trace で、戦闘の始まり（battle_wild・battle_trainer）から
+終わり（battle_end か全滅の印）までを 1 つの戦闘と見て、同じ戦闘・同じ鍵・同じ技の組（問いに添えた量
+「個体の技:<個体>」）の「戦闘の手」の問いどうしで、両方にある技の相対の順が同じかを見る。戦闘の切れ目を決められない
+問い（始まりの印の外）と、技の組を読めない問いは比べない（誤って止めない方を取る）。
+これらの模擬は、形の検査をしない（形は Q07 が見る）。
 """
 import argparse
 import ast
@@ -58,6 +74,9 @@ ITEMS = (
     ("Q04", "問われた鍵と選択肢が、一覧（catalog）にある（問われた区間を含む）"),
     ("Q05", "この版で問わない種類を問うていない"),
     ("Q06", "問われた鍵と選択肢に、手順書に書く文（key_text・option_text）がある"),
+    ("Q07", "技の組の並べ方（move_order）のどの値でもモデルを作れ、形の検査つきの通しの模擬が止まらない"),
+    ("Q08", "2 つの並べ方で、通しの最初の「戦闘の手」の問いの、鍵・選択肢の集まり・技の組でない選択肢の並びが同じ"),
+    ("Q09", "答えの写しで、2 つの並べ方の問いと結果が同じ。戦闘の中で、技の並びを並べ直さない"),
     ("P01", "後ろの決めの行だけを替えても、その鍵が初めて問われるより前の出来事が変わらない"),
     ("P02", "問われない鍵の行を足しても、結果が変わらない"),
     ("P03", "でたらめな作戦の表（行の数 5・40・200）でも、模擬が例外で止まらない"),
@@ -89,6 +108,9 @@ GHOST_ROWS = [("拾う/どこにも無い物", "いつも", None, "拾う", 0), 
 TEXT_MAX = 80                         # key_text・option_text の長さの上限
 TRACE_NAME_MAX = A.TRACE_NAME_MAX     # trace の names の値の長さの上限（「選択肢」は A.TRACE_OPTION_MAX）
 CHILD_TIMEOUT = 600                   # D02 の子のプロセスの時間の上限（秒）
+MOVE_ORDER_RUNS = 4                   # Q07・Q08・Q09: 並べ方ごと・元の表ごとに模擬する通しの本数（--runs より多くはしない）
+_BATTLE_START = ("battle_wild", "battle_trainer")   # Q09: trace で、戦闘の始まりと見る型
+_BATTLE_STOP = ("battle_end", A.TRACE_WIPE)         # Q09: trace で、戦闘の終わりと見る型（全滅の印を含む）
 
 # コードの形の検査（R01・W02）で止める物
 R01_MODULES = ("random", "secrets", "time", "datetime", "uuid", "numpy")
@@ -178,9 +200,10 @@ def _exc(res, item, where, e, tb, sim=True):
 # =============================================================================================
 # 模擬の手伝い
 # =============================================================================================
-def _load(spec):
+def _load(spec, **kw):
+    """モデルを作る（kw は、作るときの引数。Q07・Q08・Q09 は move_order を渡す）。"""
     mod, _, cls = spec.partition(":")
-    return getattr(importlib.import_module(mod), cls)()
+    return getattr(importlib.import_module(mod), cls)(**kw)
 
 
 def _bases(model, through, res=None):
@@ -266,6 +289,7 @@ class _Ctx:
         self.first = {}    # 鍵 -> 初めて問われた場所
         self.secs = {}     # 鍵 -> 問われた区間の集まり
         self.n_obs = [0, 0]   # P05: 照らした境目の数、問いの数
+        self.hand_first = None   # Q08: list を入れておくと、最初の「戦闘の手」の問い（鍵, 選択肢の組）を 1 つだけ入れる
         self.seg_ids, self.ev_ids, self.sec_ev = set(), set(), {}
         for k in range(nsec):
             try:
@@ -406,6 +430,9 @@ class _Seen(A.Asker):
 
     def __call__(self, key, options, obs=None):
         got = super().__call__(key, options, obs)
+        hf = getattr(self.ctx, "hand_first", None)
+        if hf is not None and not hf and key.split(A.KEY_SEP, 1)[0] == "戦闘の手":
+            hf.append((key, tuple(options)))
         self.ctx.seen.setdefault(key, set()).update(options)
         self.ctx.first.setdefault(key, self.where)
         self.ctx.secs.setdefault(key, set()).add(self.k)
@@ -1190,6 +1217,238 @@ def _check_p01(model, ctx, label, rows, seed, traced, res):
     res.ok("P01")
 
 
+def _not_move(o):
+    """「戦闘の手」の選択肢が、技の組（「技:」で始まる）でないか。"""
+    return not (o if type(o) is str else o[0]).startswith("技:")
+
+
+def _check_move_orders(ctx, bases, seed, runs, res):
+    """Q07・Q08: 技の組の並べ方（move_order）の値ごとにモデルを作り直し、元の表ごとに、通しを形の検査つきで模擬する（Q07）。
+    同じ表・同じ種・同じ通しの番号で、通しの最初の「戦闘の手」の問いを、2 つの値で比べる（Q08）。最後に、作った 2 つの
+    モデルで Q09 を当てる（_check_q09）。"""
+    n = min(runs, MOVE_ORDER_RUNS)
+    ctxs = {}
+    for order in A.MOVE_ORDERS:
+        res.add("Q07", "並べ方")
+        try:
+            m = _load(ctx.spec, move_order=order)
+            if getattr(m, "move_order", None) != order:
+                raise A.ContractError("Q07", "作ったモデルの move_order が、渡した値でない")
+            ctxs[order] = _Ctx(m, ctx.nsec, ctx.spec)
+        except Exception as e:
+            _exc(res, "Q07", "", e, traceback.format_exc(), sim=False)
+    firsts = {}
+    for order in A.MOVE_ORDERS:
+        c = ctxs.get(order)
+        if c is None:
+            continue
+        for label, rows in bases:
+            try:
+                pol = A.Policy(rows)
+            except Exception:
+                continue   # 元の表を読めないことは、C02 が見る
+            for i in range(n):
+                res.add("Q07", "通し")
+                c.hand_first = []
+                outs, err = _through_checked(c, pol, seed, i, label)
+                if err:
+                    k, e, tb = err
+                    _exc(res, "Q07", _at(label, i, k), e, tb)
+                    continue
+                firsts[(order, label, i)] = c.hand_first[0] if c.hand_first else None
+    res.ok("Q07")
+    first_order, second_order = A.MOVE_ORDERS[0], A.MOVE_ORDERS[1]
+    for label, _rows in bases:
+        for i in range(n):
+            ka, kb = (first_order, label, i), (second_order, label, i)
+            if ka not in firsts or kb not in firsts:
+                _cannot(res, "Q08", _at(label, i))
+                continue
+            fa, fb = firsts[ka], firsts[kb]
+            if fa is None and fb is None:
+                continue
+            res.add("Q08", "問い")
+            if fa is None or fb is None:
+                res.fail("Q08", _at(label, i), "片方にだけ、戦闘の手の問いがある")
+            elif fa[0] != fb[0]:
+                res.fail("Q08", _at(label, i), "最初の戦闘の手の問いの鍵が違う: %r %r" % (fa[0], fb[0]))
+            elif set(fa[1]) != set(fb[1]):
+                res.fail("Q08", _at(label, i), "選択肢の集まりが違う: %r\n%r" % (fa[1], fb[1]))
+            elif [o for o in fa[1] if _not_move(o)] != [o for o in fb[1] if _not_move(o)]:
+                res.fail("Q08", _at(label, i), "技の組でない選択肢の並びが違う: %r\n%r" % (fa[1], fb[1]))
+    res.ok("Q08")
+    _check_q09(dict((o, c.model) for o, c in ctxs.items()), bases, seed, n, res)
+
+
+# ---- Q09: 答えの写しと、戦闘の中で並べ直さないこと ----------------------------------------------------
+class _Q09Stop(Exception):
+    """Q09 の答えの写しで、問いが合わなくなった（そこで、その区間の模擬を止める）。"""
+
+
+def _move_set(key, obs):
+    """「戦闘の手」の問いに添えた量から、場に出ている個体の技の組（技の名前を字の順にした組）。読めなければ None。"""
+    parts = key.split(A.KEY_SEP)
+    if len(parts) != 4 or obs is None:
+        return None
+    try:
+        v = obs("個体の技" + A.QUAL_SEP + parts[3])
+    except Exception:
+        return None
+    if type(v) is not tuple or not all(type(x) is str for x in v):
+        return None
+    return tuple(sorted(v))
+
+
+class _Q09Rec(A.Asker):
+    """Q09: 作戦の表のとおりに答え（Asker と同じ）、問いごとに（鍵, 選択肢の組, 答えの名前, 数, 技の組）を覚える。"""
+    __slots__ = ("asked",)
+
+    def __init__(self, policy, tally, asked):
+        super().__init__(policy, False, tally)
+        self.asked = asked
+
+    def __call__(self, key, options, obs=None):
+        name, n = super().__call__(key, options, obs)
+        mset = _move_set(key, obs) if key.split(A.KEY_SEP, 1)[0] == "戦闘の手" else None
+        self.asked.append((key, tuple(options), name, n, mset))
+        return name, n
+
+
+class _Q09Replay(A.Asker):
+    """Q09: 覚えた答えを、順に、名前で返す（作戦の表は読まない）。問いが合わなくなったら、理由を why に入れて止める。"""
+    __slots__ = ("want", "j", "why")
+
+    def __init__(self, policy, want):
+        super().__init__(policy)
+        self.want, self.j, self.why = want, 0, None
+
+    def _stop(self, why):
+        self.why = why
+        raise _Q09Stop()
+
+    def __call__(self, key, options, obs=None):
+        if self.j >= len(self.want):
+            self._stop("並べ方 一覧 の方で、問いが多い: %r" % (key,))
+        wkey, wopts, name, n, _mset = self.want[self.j]
+        self.j += 1
+        opts = tuple(options)
+        if key != wkey:
+            self._stop("問いの鍵が違う: %r %r" % (wkey, key))
+        if set(opts) != set(wopts):
+            self._stop("選択肢の集まりが違う: %r\n%r\n%r" % (key, wopts, opts))
+        if [o for o in opts if _not_move(o)] != [o for o in wopts if _not_move(o)]:
+            self._stop("技の組でない選択肢の並びが違う: %r\n%r\n%r" % (key, wopts, opts))
+        if not any((o == name and n == 0) if type(o) is str else (o[0] == name and 1 <= n <= o[1]) for o in opts):
+            self._stop("答えの名前が選択肢に無い: %r %r" % (key, name))
+        self.log.append((key, name, n, -1))
+        return name, n
+
+
+def _q09_battles(out, asked):
+    """Q09 の (2): 区間の結果の trace と、覚えた問いを結んで、同じ戦闘・同じ鍵・同じ技の組の「戦闘の手」の問いどうしで、
+    両方にある技の相対の順が同じかを見る。返り: (比べた問いの数, 外れの文か None)。trace と問いを結べなくなったら、
+    そこから先は比べない（誤って止めない方を取る）。"""
+    cur, nb, j, groups, compared = None, 0, 0, {}, 0
+    for ev in out.trace or ():
+        if ev.type in _BATTLE_START:
+            nb += 1
+            cur = nb
+        elif ev.type in _BATTLE_STOP:
+            cur = None
+        elif ev.type == A.TRACE_ASK:
+            if j >= len(asked) or asked[j][0] != ev.ref:
+                return compared, None
+            key, opts, _name, _n, mset = asked[j]
+            j += 1
+            if cur is None or mset is None or key.split(A.KEY_SEP, 1)[0] != "戦闘の手":
+                continue
+            moves = [o for o in opts if type(o) is str and o.startswith("技:")]
+            seen = groups.setdefault((cur, key, mset), [])
+            for prev in seen:
+                common = set(prev) & set(moves)
+                if [o for o in prev if o in common] != [o for o in moves if o in common]:
+                    return compared, "戦闘の中で、技の並びが変わった: %r\n%r\n%r" % (key, prev, moves)
+            if seen:
+                compared += 1
+            seen.append(moves)
+    return compared, None
+
+
+def _q09_compare(model_a, model_b, policy, seed, run):
+    """Q09 の通し 1 本。model_a は "見込み"、model_b は "一覧" のモデル。
+    返り: (外れの並び〔(区間の番号, 文)〕, 写した問いの数, 戦闘の中で比べた問いの数)。"""
+    bad = []
+    # (1) "見込み" で、作戦の表のとおりに模擬して、答えを覚える（trace つき。戦闘の切れ目を見るため）
+    table = model_a.time_table()
+    state = model_a.initial_state()
+    outs_a, asked = [], []
+    for k in range(model_a.n_sections()):
+        tally = A.Tally(table, True, None)
+        qs = []
+        ask = _Q09Rec(policy, tally, qs)
+        out = tally.finish(model_a.simulate(k, state, ask, A.Streams(seed, run, k), tally), ask.log)
+        outs_a.append(out)
+        asked.append(qs)
+        if out.exit_state is None:
+            break
+        state = out.exit_state
+    # (1) の続き: "一覧" で、同じ種で、覚えた答えを名前で返して模擬し、区間ごとの結果を比べる
+    table = model_b.time_table()
+    state = model_b.initial_state()
+    for k in range(len(outs_a)):
+        tally = A.Tally(table, False, None)
+        ask = _Q09Replay(policy, asked[k])
+        try:
+            exit_state = model_b.simulate(k, state, ask, A.Streams(seed, run, k), tally)
+        except _Q09Stop:
+            exit_state = None
+        if ask.why:
+            bad.append((k, ask.why))
+            break
+        if ask.j != len(asked[k]):
+            bad.append((k, "並べ方 一覧 の方で、問いが少ない"))
+            break
+        out = tally.finish(exit_state, ask.log)
+        if A.outcome_digest(out, False) != A.outcome_digest(outs_a[k], False):
+            bad.append((k, "答えを写して模擬した結果が違う"))
+            break
+        if out.exit_state is None:
+            break
+        state = out.exit_state
+    # (2) 戦闘の中で並べ直さない
+    compared = 0
+    for k, out in enumerate(outs_a):
+        c, why = _q09_battles(out, asked[k])
+        compared += c
+        if why:
+            bad.append((k, why))
+    return bad, sum(len(q) for q in asked), compared
+
+
+def _check_q09(models, bases, seed, n, res):
+    """Q09: 元の表ごとに、通しを n 本、_q09_compare で見る。2 つの並べ方のモデルが作れていなければ、当てられない（外れ）。"""
+    a, b = models.get(A.MOVE_ORDERS[0]), models.get(A.MOVE_ORDERS[1])
+    if a is None or b is None:
+        _cannot(res, "Q09", "")
+        return
+    for label, rows in bases:
+        try:
+            pol = A.Policy(rows)
+        except Exception:
+            continue   # 元の表を読めないことは、C02 が見る
+        for i in range(n):
+            try:
+                bad, n_asked, compared = _q09_compare(a, b, pol, seed, i)
+            except Exception as e:
+                _exc(res, "Q09", _at(label, i), e, traceback.format_exc(), sim=False)
+                continue
+            res.add("Q09", "問い", n_asked)
+            res.add("Q09", "戦闘の中", compared)
+            for k, why in bad:
+                res.fail("Q09", _at(label, i, k), why)
+    res.ok("Q09")
+
+
 def _per_base(model, ctx, label, rows, seed, runs, res, keep):
     """1 つの元の表で、D01・D04・S02・形の検査つきの模擬・R03・O04・P01・P02・C02・T01 を当てる。"""
     nsec = ctx.nsec
@@ -1475,6 +1734,7 @@ def run(spec, runs=30, through=None, seed=20260601, child_timeout=CHILD_TIMEOUT)
         else:
             _check_q04(ctx, entries, res)
         _check_q06(model, ctx, res)
+        _check_move_orders(ctx, bases, seed, runs, res)
         _check_code(model, res, work)
     if out_buf.getvalue() or err_buf.getvalue():
         res.fail("W01", "", "")
@@ -1543,6 +1803,9 @@ def _note(code, res):
         "P05": "境目 %d、問い %d" % (g("境目"), g("問い")),
         "Q04": "鍵 %d 種、選択肢 %d" % (g("鍵"), g("選択肢")),
         "Q06": "鍵 %d 種、選択肢 %d" % (g("鍵"), g("選択肢")),
+        "Q07": "並べ方 %d、通し %d 本" % (g("並べ方"), g("通し")),
+        "Q08": "比べた問い %d" % g("問い"),
+        "Q09": "写した問い %d、戦闘の中で比べた問い %d" % (g("問い"), g("戦闘の中")),
         "P01": "替えた鍵 %d、替えられなかった %d、前が変わった %d" % (g("替えた鍵"), g("替えられなかった"), g("前が変わった")),
         "P03": "表 %d、止まった %d、通しを終えた %d、途中で終えた %d、届かなかった印 %d"
                % (g("表"), g("止まった"), g("通しを終えた"), g("途中で終えた"), g("届かなかった印")),

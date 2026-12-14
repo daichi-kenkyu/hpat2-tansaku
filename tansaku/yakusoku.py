@@ -17,7 +17,7 @@ import sys
 from typing import Any, Dict, Optional
 
 ENV = "TANSAKU_YAKUSOKU"
-API_HAN = "0.6."                  # この版の頭で始まる約束だけを受け付ける（形が変わったら、ここで止まる）
+API_HAN = ("0.6.", "0.7.")        # この版の頭で始まる約束だけを受け付ける（形が変わったら、ここで止まる。版 0.7 で 0.7.x〔v0.10 の約束〕を足した）
 _root = None                      # type: Optional[str]
 _api = None                       # type: Any
 
@@ -47,8 +47,8 @@ def yomu(root: Optional[str] = None) -> Any:
     got = os.path.normcase(os.path.abspath(getattr(mod, "__file__", "")))
     if got != os.path.normcase(path):
         raise RuntimeError("別の場所の api が、先に読み込まれている")
-    if not str(mod.API_VERSION).startswith(API_HAN):
-        raise RuntimeError("約束の版が違う（この探索は %sx の形に合わせてある）" % API_HAN)
+    if not str(mod.API_VERSION).startswith(API_HAN):          # startswith は組を受け付ける
+        raise RuntimeError("約束の版が違う（この探索は %s の形に合わせてある）" % "・".join(h + "x" for h in API_HAN))
     _root, _api = r, mod
     return mod
 
@@ -86,14 +86,20 @@ def moderu(spec: str, model_root: Optional[str] = None, jikantai: Optional[str] 
         if mr not in sys.path:
             sys.path.insert(0, mr)
     cls = getattr(importlib.import_module(mod_name), cls_name)
+    # 版 0.7: 比べの切り替えが渡すモデルの引数（例: 約束 0.7.0 の move_order）。切り替えが無ければ、前と同じ作り方
+    from . import kirikae
+    kw = dict(kirikae.kisoku().get("モデルの引数") or {})
     if jikantai is None:
-        model = cls()
+        model = cls(**kw)
     else:
         if jikantai not in tuple(getattr(cls, "time_bands", ())):
             raise ValueError("その時刻帯は、モデルの time_bands に無い")
-        model = cls(jikantai)
+        model = cls(jikantai, **kw)
     if not isinstance(model, _api.SectionModel):
         raise TypeError("約束の SectionModel でない")
+    for k, v in kw.items():
+        if getattr(model, k, None) != v:
+            raise ValueError("モデルが、切り替えの引数を受け取っていない")
     return model
 
 

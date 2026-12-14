@@ -31,7 +31,7 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple
 from . import HAN, henkou as _hk, hyoka as _hy, ransu, toi as _toi, yakusoku
 from .hyo import Hyo
 
-KATACHI = "tansaku-jotai-3"     # 途中の保存の形の版（2: 版 0.5 で、回した鍵とひと回りの数を足した。3: 版 0.6 で、
+KATACHI = "tansaku-jotai-4"     # 途中の保存の形の版（4: 版 0.7 で、新しい形の候補と入れ替えの数を足した。2: 版 0.5 で、回した鍵とひと回りの数を足した。3: 版 0.6 で、
                                 # 始めた時の印・曲線の模擬の本数・問いを集めた表・仕上げの並びを足した）
 KARA_NO_TABA_JOGEN = 20         # でたらめの最良で、候補が 1 つも作れない束が、この数だけ続いたら止まる（決め 5）
 BATSU_TANE = ransu.tane(0, "罰の数", 0)    # 罰の数を決める乱数の組の種（島に依らない、決まった種）
@@ -161,6 +161,9 @@ class Shima:
             "仕上げの巡": 0, "仕上げで変わった": False, "仕上げの並び": [],
             "模擬の本数": 0, "問いの模擬の本数": 0, "曲線の模擬の本数": 0, "問いを集めた表": None,
             "候補の数": 0, "入れ替えた数": 0, "確かめで戻した数": 0,
+            # 版 0.7: 新しい形（17 ＝ 初めの手、20 ＝ 前の刻みに無い数、19 ＝ 前の上限を超えた表）が、候補になった数と、
+            # 入れ替えに使われた数（効いたかを、数だけで見るため。探索の結果には効かない）
+            "新しい形の候補": {"17": 0, "20": 0, "19": 0}, "新しい形で入れ替えた": {"17": 0, "20": 0, "19": 0},
             "曲線": [], "エラー": {},
             "始めた時の印": json.loads(json.dumps(shirushi, ensure_ascii=False, sort_keys=True)),
         }   # type: Dict[str, Any]
@@ -299,6 +302,40 @@ class Shima:
             j["仕上げの並び"] = list(keys)
         return j["仕上げの並び"][j["鍵の番"] % len(j["仕上げの並び"])]
 
+    # ---- 版 0.7: 新しい形の候補か（効いたかを数えるだけ。選びには使わない） ----
+    def _atarashii_katachi(self, hk: Any, uniq: List[List[tuple]]) -> List[List[str]]:
+        """候補ごとに、版 0.7 の新しい形の名前の並び（17 ＝ 鍵を回す巡の初めの手の候補、20 ＝ 前の刻みに無い数の候補、
+        19 ＝ 前の上限〔行の数、または前の単位の条件つきの行〕を超える表）。"""
+        g = self.gyo
+        f17 = {Hyo(c, self.A).shimon() for c in hk.kouho_17}
+        f20 = {Hyo(c, self.A).shimon() for c in hk.kouho_20}
+        ftz = {Hyo(c, self.A).shimon() for c in getattr(hk, "kouho_tz", [])}   # 下書き 4: 鍵を回す巡の続き
+        mae_gyo = max(_hk.MAE_NO_KATACHI["gyo_max"], g.kijun_gyo + _hk.MAE_NO_KATACHI["gyo_tsuika"])
+        kaeta = (g.gyo_max, g.gyo_tsuika, g.joken_max, g.joken_tani) != (
+            _hk.MAE_NO_KATACHI["gyo_max"], _hk.MAE_NO_KATACHI["gyo_tsuika"], _hk.MAE_NO_KATACHI["joken_max"], "戦闘")
+        out = []
+        cnt = self.jotai.setdefault("新しい形の候補", {"17": 0, "20": 0, "19": 0})
+        for c in uniq:
+            na = []
+            if f17 or f20 or ftz:
+                fp = Hyo(c, self.A).shimon()
+                if fp in f17:
+                    na.append("17")
+                if fp in ftz:
+                    na.append("続き")
+                if fp in f20:
+                    na.append("20")
+            if kaeta:
+                per = _hk.joken_no_kazu(c, "戦闘")
+                # 版 0.7.2（X64-20）: 出発点の許しも、前の単位（戦闘）で数えた物と比べる
+                if len(c) > mae_gyo or any(v > _hk.MAE_NO_KATACHI["joken_max"] and v > g.kijun_joken_mae.get(b, 0)
+                                           for b, v in per.items()):
+                    na.append("19")
+            for x in na:
+                cnt[x] = cnt.get(x, 0) + 1
+            out.append(na)
+        return out
+
     # ---- 1 巡 ----
     def jun(self, machi: Optional[float] = None) -> None:
         j = self.jotai
@@ -321,6 +358,26 @@ class Shima:
             else:
                 key = self._shiage_no_kagi(keys)
             cands.extend(hk.kagi_no_kouho(best, key))
+            # 版 0.7（下書き 4）: 鍵を回す巡の続き。決めた種類の鍵（例: 道具を使う）を変えた候補ごとに、変えた後の模擬で
+            # 新しく現れた鍵・選択肢（例: その後に続く「技を覚える」）を使う行を足した候補も作る（一覧の「増やす関係」に
+            # 依らない。数の上限は「数」）。でたらめの候補とは別の乱数の出どころを使う（前の版の並びを変えないため）
+            # 版 0.7.2（決め 15〜17）: 続きの先は「先の種類」の鍵だけ（既定と同じ選択肢・除く選択肢・変えた鍵そのものは
+            # 使わない）。行は、先に当たる行より前に入れる。枠（数）は、新しい物を出した変えた候補に、でたらめな順
+            # （種と巡から決まる）で 1 つずつ、順に割り当てる（1 つの候補が使い切らない）
+            tz = self.gyo.kagi_no_tsuzuki
+            if tz and (tz["種類"] is None or _hk.kagi_no_shurui(key) in tz["種類"]):
+                sai_t = _hk.Sai("鍵の続き", self.master, r)
+                saki = None if tz["先の種類"] is None else frozenset(tz["先の種類"])
+                narabi = []   # type: List[List[List[tuple]]]
+                for c in list(cands):
+                    new_toi = _toi.atsumeru(self.model, Hyo(c, self.A), ransu.tane(self.master, "問い", 0), range(2))
+                    j["問いの模擬の本数"] += 2
+                    l2 = hk.kagi_tsuzuke(c, key, new_toi, sai_t, saki)
+                    if l2:
+                        narabi.append(l2)
+                for c2 in _hk.junban_ni_wariateru(narabi, tz["数"], self.master, r):
+                    cands.append(c2)
+                    hk.kouho_tz.append(c2)
         j["鍵を回した候補の数"] += len(cands)        # 同じ表を除く前の数（測りの材料。2-1）
         n_kagi_kouho = len(cands)
         if j["段"] == "探索" and katachi != "鍵だけ":
@@ -347,6 +404,7 @@ class Shima:
                 seen.add(fp)
                 uniq.append(c)
         j["候補の数"] += len(uniq)
+        shin = self._atarashii_katachi(hk, uniq)
         seed = _hy.kumi_no_tane(self.master, "探索", 1 + r // max(1, int(st["組を替える巡"])))
         win = self.erabinuki(best, uniq, seed, machi) if uniq else None
         ireta = False
@@ -363,6 +421,9 @@ class Shima:
                     j["最良"] = [list(x) for x in uniq[win]]
                     j["入れ替えた数"] += 1
                     ireta = True
+                    for na in shin[win]:
+                        d_ = j.setdefault("新しい形で入れ替えた", {"17": 0, "20": 0, "19": 0})
+                        d_[na] = d_.get(na, 0) + 1
                 else:
                     j["確かめで戻した数"] += 1
         j["巡"] = r + 1
@@ -429,7 +490,9 @@ class Shima:
                 "終えたひと回り": j["終えたひと回り"], "このひと回りで回した鍵の数": len(j["回した鍵"]),
                 "鍵を回した候補の数": j["鍵を回した候補の数"], "でたらめの候補の数": j["でたらめの候補の数"],
                 "エラー": j["エラー"], "探索の決め": self.st.kiroku(), "形の決め": self.gyo.kiroku(),
-                "罰": self.batsu.kiroku()}
+                "罰": self.batsu.kiroku(),
+                "新しい形の候補": j.get("新しい形の候補"), "新しい形で入れ替えた": j.get("新しい形で入れ替えた"),
+                "採った表の新しい形": _hk.atarashii_katachi_no_kazu(rows, self.gyo)}
 
 
 # ---- 比べる相手のための道具 ---------------------------------------------------------------------

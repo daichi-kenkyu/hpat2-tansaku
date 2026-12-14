@@ -8,8 +8,19 @@
 #   罰を決める種は、島に依らない決まった種（プログラムの中。tansaku.BATSU_TANE）。
 # 標準出力は 1 行（数・割合・判定だけ）。時間の値と表の中身は、結果のファイルだけ（不老の中に置き、人は開かない）。
 set -u
-P=〈tansaku フォルダの親〉
-export TANSAKU_YAKUSOKU=〈約束の置き場〉
+# 7-6（版 0.7.2。X64-04）: どの段のジョブも、止めた木をそのジョブだけの置き場に写し、固定した一覧と、走る前と後に照らす
+# （shima_job.sh.hinagata と同じ形。前で違えば止める。後で違えば、そのジョブの出力の置き場に「採らない.txt」を置き、
+# 終わりの値を 1 にする）。P は、照らした写しの置き場。
+KI=〈止めた木〉
+ICHIRAN=〈固定した指紋の一覧〉
+HOKA=〈木の外の入力〔値のファイル・共通の設定〕の固定した一覧（絶対の道）〉
+P=〈このジョブだけの写しの置き場（まだ無い道）〉
+test -e "$P" && { echo "写しの置き場が、もうある。止める"; exit 1; }
+mkdir -p "$P" && cp -rp "$KI/tansaku" "$KI/dougu" "$P/" || { echo "写せない。止める"; exit 1; }
+python3 -X utf8 -B "$P/dougu/kotei_terasu.py" --ichiran "$ICHIRAN" --ki "$P" --mae tansaku/ dougu/ --hoka "$HOKA" \
+  || { echo "固定した一覧と違う。止める"; exit 1; }
+# （終わりに、同じ照らしをもう一度。合わなければ、その段の出力の置き場に「採らない.txt」を置く）
+export TANSAKU_YAKUSOKU=〈約束の置き場（版 0.7: 古い tansaku/ が並ばない置き場。働き手が古い版を読まないため）〉
 export PYTHONIOENCODING=utf-8
 PY="python3 -X utf8 -B"
 S="$P/tansaku/scripts"
@@ -18,7 +29,7 @@ M=〈固めたモデルの写し〉
 KYOTSU=〈共通の設定の JSON（時間帯・覚えの上限。kyotsu_settei.json.hinagata を埋めた物）〉
 JK=〈人の側の時間の値の JSON（0-1 で作る物）〉
 ST="$P/tansaku/an/settei_honban_an_2026-12-03.json"
-GYO="$P/tansaku/an/gyo_honban_an_2026-12-03.json"
+GYO=〈形の決めの JSON（版 0.7: 本番 ＝ "$P/tansaku/an/gyo_v2_honban_an_2026-12-13.json"、比べ ＝ gyo_v2_hikaku_*_an_2026-12-13.json。どの入口にも同じ物）〉
 OUT=〈/data/a992211/hpat2/logs/search/honban（けいこの出力先と別）〉
 KYOTSU_HIKISU="--model $MODEL --model-root $M --kyotsu $KYOTSU --jk $JK --settei $ST --gyo $GYO --workers 47"
 

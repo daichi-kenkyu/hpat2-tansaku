@@ -12,6 +12,8 @@
 import hashlib
 from typing import Any, Dict, Sequence, Tuple
 
+from . import kirikae
+
 
 class Hyo:
     """作戦の表 1 つ。rows は（鍵, 条件の言葉, 条件の引数, 選択肢, 数）の並び（上から順に見る）。"""
@@ -19,7 +21,7 @@ class Hyo:
 
     def __init__(self, rows: Sequence[Tuple[str, str, Any, str, int]], A: Any):
         self._A = A
-        self.policy = A.Policy(rows)          # 行の形の検査は、約束の側がする
+        self.policy = kirikae.policy(A, rows)   # 行の形の検査は、約束の側がする（版 0.7: 除く選択肢の切り替えがあれば、包む）
         self.rows = self.policy.rows
         self._info = {}                       # type: Dict[str, Tuple[tuple, Tuple[int, ...], Tuple[int, ...]]]
         self._menu = None                     # type: Any
